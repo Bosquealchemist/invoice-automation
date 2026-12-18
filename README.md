@@ -80,6 +80,7 @@ Google Sheet tabs added for this (existing tabs and rows are never changed):
 | **Ventas TEMU** | One row per sales invoice; supplier cost, supplier, margin and status are looked up by PO from Facturas |
 | **Ventas líneas** | One row per product sold |
 | **Comisiones TEMU** | One row per TEMU fee charge (see below) |
+| **Pagos proveedores** | One row per supplier invoice, grouped by TEMU PO: store, order date, sale, supplier invoice, base (the cost), deductible VAT and total to pay (supplier invoices include VAT). Per-supplier totals (paid / still to pay) and VAT per quarter for modelo 303. All formulas; tick **Facturas column N (Pagada)** to mark an invoice paid. |
 | Facturas, columns L-M | The sales invoice and sale amount of each supplier invoice's PO |
 
 Notes:
