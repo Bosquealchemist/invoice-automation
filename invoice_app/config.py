@@ -28,6 +28,7 @@ TEMU_SKU_PREFIX = {
     "LOVECHERRY": "Lovecherry",
     "DL": "Dreamlove",
     "DREAMLOVE": "Dreamlove",
+    "PRODAC": "PRODAC",
 }
 
 SHEET_INVOICES = "Facturas"

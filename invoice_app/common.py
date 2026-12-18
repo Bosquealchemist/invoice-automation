@@ -61,9 +61,16 @@ def _fix_mojibake(text: str) -> str:
 def pdf_text(path) -> str:
     try:
         with pdfplumber.open(path) as pdf:
-            return _fix_mojibake("\n".join((p.extract_text() or "") for p in pdf.pages))
+            text = "\n".join((p.extract_text() or "") for p in pdf.pages)
     except Exception:
         return ""
+    if not text.strip():                     # scanned invoice: no text layer, read it by OCR
+        try:
+            from .ocr import pdf_ocr_text
+            text = pdf_ocr_text(path)
+        except Exception:
+            text = ""
+    return _fix_mojibake(text)
 
 
 def pdf_tables(path):

@@ -21,7 +21,13 @@ from .parsers import parse_lines
 
 KEYWORDS = ("factura", "invoice", "fra.", "fra ", "recibo", "receipt", "abono", "rechnung", "fattura")
 SUPPLIER_DOMAINS = {"novaengel": "NovaEngel", "btswholesaler": "BTS", "lovecherry": "Lovecherry",
-                    "dreamlove": "Dreamlove", "temu": "TEMU"}
+                    "dreamlove": "Dreamlove", "temu": "TEMU", "prodac": "PRODAC"}
+# These suppliers' invoices are downloaded from their own websites, which number them
+# differently (e.g. Lovecherry FALC2619170 by mail = 2026/01/LC/2619170 on the site),
+# so their e-mailed copies are skipped instead of being recorded twice.
+FROM_WEBSITE = {"NovaEngel", "BTS", "Lovecherry", "Dreamlove"}
+# PDFs that arrive with invoice-like subjects but are not invoices.
+NOT_INVOICE = re.compile(r"CONSEJO GENERAL DEL NOTARIADO|copia autorizada electr[óo]nica notarial", re.I)
 
 
 def _dec(s):
@@ -47,7 +53,7 @@ def collect(con, full=False):
         raise RuntimeError("Gmail: no app password saved (run: python -m invoice_app set-password Gmail)")
     M = imaplib.IMAP4_SSL("imap.gmail.com")
     M.login(user, pwd)
-    M.select('"[Gmail]/All Mail"' if _has_all_mail(M) else "INBOX", readonly=True)
+    M.select(_all_mail(M), readonly=True)
     since = date(2015, 1, 1) if full else date.today() - timedelta(days=7)
     # Gmail search syntax through IMAP
     q = f'has:attachment filename:pdf after:{since:%Y/%m/%d} -in:sent'
@@ -73,13 +79,22 @@ def collect(con, full=False):
             if not any(k in hay for k in KEYWORDS):
                 continue
             supplier = _supplier_name(sender)
+            if supplier in FROM_WEBSITE:
+                continue
             inv_no = re.sub(r"\.pdf$", "", fn, flags=re.I)
+            m = re.match(r"(?:factura|invoice|fra\.?)\s+([A-Z]?\s?\d[\w\-/]*)", inv_no, re.I)
+            if m:                      # "Factura 0482430 PRODAC SL" -> "0482430"
+                inv_no = m[1].replace(" ", "")
             key = f"{inv_no}"
             if store.has_invoice(con, supplier, key):
                 continue
             dest = invoice_path(supplier, d, inv_no)
             dest.write_bytes(part.get_payload(decode=True))
-            parsed = parse_lines(supplier, pdf_text(dest))
+            text = pdf_text(dest)
+            if NOT_INVOICE.search(text[:4000]):     # e.g. a notarial deed attached to a mail about fees
+                dest.unlink()
+                continue
+            parsed = parse_lines(supplier, text)
             h = parsed["header"]
             inv = {"supplier": supplier, "invoice_no": key, "invoice_date": h.get("invoice_date") or d,
                    "order_ref": h.get("order_ref"), "net": h.get("net"), "vat": h.get("vat"),
@@ -93,6 +108,13 @@ def collect(con, full=False):
     return saved
 
 
-def _has_all_mail(M):
+def _all_mail(M):
+    """The archive folder, found by its \\All flag: its name depends on the account's
+    language ('[Gmail]/All Mail', '[Gmail]/Todos', ...). Falls back to INBOX."""
     typ, boxes = M.list()
-    return typ == "OK" and any(b"[Gmail]/All Mail" in b for b in boxes)
+    for b in boxes if typ == "OK" else []:
+        line = b.decode("utf-8", "replace")
+        if "\\All" in line:
+            name = re.search(r'"([^"]+)"\s*$', line) or re.search(r"(\S+)\s*$", line)
+            return f'"{name[1]}"'
+    return "INBOX"

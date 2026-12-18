@@ -260,7 +260,52 @@ def dreamlove(text):
     return h, out
 
 
-SUPPLIER_PARSERS = {"BTS": bts, "Lovecherry": lovecherry, "NovaEngel": novaengel, "Dreamlove": dreamlove}
+# ------------------------------------------------------------------ PRODAC (scanned, read by OCR)
+PRODAC_OWN = {"29196"}      # PRODAC's own postcode; ours is OWN_POSTCODE
+OCR_DIGITS = str.maketrans("SsOoIlB", "5500118")
+PD_LINE = re.compile(r"^(?P<code>[A-Z0-9][A-Z0-9\-]{3,})\s+(?P<desc>.+?)\s+(?P<qty>\d+,\d{2})\s+(?P<price>\d+,\d{2,3})\s+"
+                     r"(?:21|10|4)\s+(?P<amount>\d+,\d{2})$")
+
+
+def prodac(text):
+    """OCR text is noisy, so only values that check out are kept:
+    VAT rows must satisfy base x rate = VAT, product rows qty x price = amount."""
+    h = {}
+    m = re.search(r"^[oOcC]?\s*(\d{5,7})\s+(\d{1,2}/\d{1,2}/\d{4})", text, re.M)
+    if m:
+        h["invoice_date"] = iso_date(m[2])
+    net = vat = 0.0
+    tail = text.split("Base Imponible", 1)[-1] if "Base Imponible" in text else ""
+    for b, rate, v in re.findall(r"^(\d+,\d{2})\s+(21|10|4)\s+(\d+,\d{2})\b", tail, re.M):
+        b, v = num(b), num(v)
+        if abs(b * int(rate) / 100 - v) <= 0.02:
+            net += b
+            vat += v
+    if net:
+        h["net"], h["vat"], h["total"] = round(net, 2), round(vat, 2), round(net + vat, 2)
+    # Delivery block sits between the "Albarán" line and the product header-less rows.
+    block = text.split("Albar", 1)[-1].split("Base Imponible", 1)[0]
+    # Postcode = first 5-character token starting a line, after fixing OCR look-alikes.
+    for line in block.splitlines()[1:]:
+        tok = line.strip().split(" ", 1)[0]
+        if len(tok) != 5 or sum(ch.isdigit() for ch in tok) < 3:
+            continue
+        cp = tok.translate(OCR_DIGITS)
+        if cp.isdigit() and cp != OWN_POSTCODE and cp not in PRODAC_OWN and "01" <= cp[:2] <= "52":
+            h["cp"] = cp
+            break
+    out = []
+    for raw in block.splitlines():
+        mm = PD_LINE.match(raw.strip())
+        if mm and abs(num(mm["qty"]) * num(mm["price"]) - num(mm["amount"])) <= 0.02:
+            d = mm["desc"].strip(" -")
+            out.append({"sku": mm["code"], "description": d, "brand": "PRODAC", "qty": num(mm["qty"]),
+                        "unit_price": num(mm["price"]), "amount": num(mm["amount"])})
+    return h, out
+
+
+SUPPLIER_PARSERS = {"BTS": bts, "Lovecherry": lovecherry, "NovaEngel": novaengel, "Dreamlove": dreamlove,
+                    "PRODAC": prodac}
 
 
 def parse_lines(supplier, text):

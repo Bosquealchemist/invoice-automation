@@ -9,8 +9,9 @@ the TEMU Seller Center PO it fulfilled.
 | Nova Engel (drop.novaengel.com) | Invoice PDF per order, product lines (EAN, description, qty, price) |
 | BTS Wholesaler | Invoices and credit notes (PDF) |
 | Lovecherry | Invoices from "My attachments" (PDF) |
-| Dreamlove | Invoices from "Mis facturas" (PDF + table totals) |
-| Gmail (the invoices account, via IMAP app password) | PDF attachments of e-mails that look like invoices |
+| Dreamlove | Invoices from "Mis facturas" (PDF + table totals); delivery postcode from the order PDF in "Mis pedidos" |
+| Gmail (the invoices account, via IMAP app password) | PDF attachments of e-mails that look like invoices, searched in the whole archive. Copies from suppliers that are downloaded from their websites are skipped; notarial deeds are skipped |
+| PRODAC (by e-mail) | Scanned invoices, read with the OCR built into Windows. Totals are kept only when base x VAT rate checks out; the delivery postcode is read when legible |
 | TEMU Seller Center (seller-eu) | "All orders" report, used to match POs |
 
 ## Output
