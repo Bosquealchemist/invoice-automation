@@ -219,7 +219,7 @@ def import_file(path, store_name="Bussola Brands"):
     return {"temu_rows": n, "invoices_matched": m, "file": dest.name}
 
 
-STORES = ("Bussola Brands", "Love Boutique", "PuraVita Casa", "Spazio Sublime")
+STORES = ("Bussola Brands", "Love Boutique", "PuraVita Casa", "Spazio Sublime", "Vita Luminea")
 
 
 def import_downloads():
