@@ -75,16 +75,23 @@ def run(full=False, only=None):
             except Exception as e:
                 traceback.print_exc()
                 report["suppliers"]["Gmail"] = {"ok": False, "error": str(e)[:300]}
+        imported = []
         try:
             if only and "TEMU" not in only:
                 raise StopIteration
-            from .temu import sync_temu_ctx
+            # Reports saved by hand from Seller Center (Downloads/order_export-*.csv)
+            from .temu import import_downloads, sync_temu_ctx
+            imported = import_downloads()
             report["temu"] = sync_temu_ctx(ctx, con, full)
         except StopIteration:
             report["temu"] = {"ok": True, "skipped": True}
         except Exception as e:
             traceback.print_exc()
-            report["temu"] = {"ok": False, "error": str(e)[:300]}
+            report["temu"] = {"ok": False, "error": str(e)[:300],
+                              "hint": "TEMU blocks the automated browser: download 'All orders' (CSV) in "
+                                      "Seller Center > Order reports into Downloads; the next run imports it."}
+        if imported:
+            report["temu"]["imported_from_downloads"] = imported
     report["sheet_rows_queued"] = store.write_sheet_queue(con)
     report["finished"] = datetime.now().isoformat(timespec="seconds")
     (LOG_DIR / f"run_{datetime.now():%Y%m%d_%H%M%S}.json").write_text(

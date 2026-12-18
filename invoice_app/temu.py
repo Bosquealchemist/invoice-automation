@@ -44,11 +44,19 @@ def _parse_date(s):
         except ValueError:
             continue
     m = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
-    return m[0] if m else None
+    if m:
+        return m[0]
+    # "Dec 17, 2026, 11:51 pm CET(UTC+1)" - parsed by hand (locale-independent)
+    m = re.match(r"([A-Za-z]{3})[a-z]*\.? (\d{1,2}), (\d{4})", s)
+    months = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+    if m and m[1].lower() in months:
+        return date(int(m[3]), months.index(m[1].lower()) + 1, int(m[2])).isoformat()
+    return None
 
 
-def load_report(con, text):
-    """Store the rows of an exported TEMU CSV report."""
+def load_report(con, text, store_name=""):
+    """Store the rows of an exported TEMU CSV report. The report has no store
+    column (one report per store account), so the store name is passed in."""
     rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"))))
     if not rows:
         return 0
@@ -64,7 +72,7 @@ def load_report(con, text):
         "buyer": ("recipient name", "consignee", "buyer name", "recipient", "full name"),
         "postcode": ("post code", "postal code", "postcode", "zip"),
         "city": ("city",),
-        "store": ("store", "site", "country"),
+        "store": ("store name", "shop name"),
     }.items()}
     n = 0
     for r in rows[1:]:
@@ -78,7 +86,7 @@ def load_report(con, text):
         con.execute("""INSERT OR REPLACE INTO temu_orders (po, item_id, store, order_date, contribution_sku,
             supplier, supplier_sku, title, qty, status, buyer, postcode, city)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (po, g("item") or sku, g("store"), _parse_date(g("date")), sku, supplier,
+                    (po, g("item") or sku, g("store") or store_name,_parse_date(g("date")), sku, supplier,
                      rest if supplier else sku, g("title")[:300], float(g("qty") or 0) or None,
                      g("status"), g("buyer"), re.sub(r"\D", "", g("postcode"))[:5], g("city")))
         n += 1
@@ -92,33 +100,41 @@ def match(con):
     by_cp = {}
     for t in temu:
         by_cp.setdefault(t["postcode"], []).append(t)
-    matched = 0
-    for inv in con.execute("SELECT * FROM invoices"):
+    # Score every plausible (invoice, TEMU order item) pair, then assign greedily,
+    # best score first, so each TEMU item backs at most one supplier invoice.
+    # temu_orders keeps every report ever imported, so a full recompute is safe.
+    pairs = []
+    invoices = [dict(r) for r in con.execute("SELECT * FROM invoices")]
+    for inv in invoices:
         extra = json.loads(inv["extra"] or "{}")
         cp = re.sub(r"\D", "", str(extra.get("cp") or ""))[:5]
-        if not cp:
-            continue
         odate = extra.get("pedido_fecha") or inv["invoice_date"]
-        if not odate:
+        if not cp or not odate:
             continue
         od = date.fromisoformat(odate)
-        best, score = None, -1
         for t in by_cp.get(cp, []):
             if t["supplier"] and t["supplier"] != inv["supplier"]:
                 continue
-            if not t["order_date"]:
+            if not t["order_date"] or (t["status"] or "").lower().startswith("cancel"):
                 continue
             gap = (od - date.fromisoformat(t["order_date"])).days
             if gap < -1 or gap > 6:
                 continue
-            s = SequenceMatcher(None, _norm(extra.get("cliente")), _norm(t["buyer"])).ratio() * 2 - abs(gap) * 0.1
+            s = SequenceMatcher(None, _norm(extra.get("cliente")), _norm(t["buyer"])).ratio() * 2
             s += 1 if t["supplier"] == inv["supplier"] else 0
-            if s > score:
-                best, score = t, s
-        if best:
-            con.execute("UPDATE lines SET temu_po=?, temu_store=? WHERE supplier=? AND invoice_no=?",
-                        (best["po"], best["store"], inv["supplier"], inv["invoice_no"]))
-            matched += 1
+            s -= abs(gap - 1) * 0.2          # supplier orders usually go out the day after
+            pairs.append((s, (inv["supplier"], inv["invoice_no"]), (t["po"], t["item_id"]), t))
+    pairs.sort(key=lambda p: -p[0])
+    used_inv, used_item, matched = set(), set(), 0
+    con.execute("UPDATE lines SET temu_po=NULL, temu_store=NULL")
+    for s, ik, tk, t in pairs:
+        if ik in used_inv or tk in used_item:
+            continue
+        used_inv.add(ik)
+        used_item.add(tk)
+        con.execute("UPDATE lines SET temu_po=?, temu_store=? WHERE supplier=? AND invoice_no=?",
+                    (t["po"], t["store"], ik[0], ik[1]))
+        matched += 1
     con.commit()
     return matched
 
@@ -178,6 +194,45 @@ def sync_temu_ctx(ctx, con, full=False):
     n = load_report(con, text)
     m = match(con)
     return {"ok": True, "temu_rows": n, "invoices_matched": m, "report": path.name}
+
+
+def import_file(path, store_name="Bussola Brands"):
+    """Load a report saved by hand (or from the browser pane) and match it.
+    The file is moved into data/ so customer data never sits in Facturas/ or Downloads."""
+    import shutil
+    from pathlib import Path
+    src = Path(path)
+    dest = src if src.parent == DATA_DIR else DATA_DIR / f"temu_{_norm(store_name).replace(' ', '_')}_{src.name}"
+    if dest != src:
+        shutil.move(str(src), dest)
+    raw = dest.read_bytes()
+    if raw[:2] == b"PK":
+        import zipfile
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        text = "\n".join(z.read(n).decode("utf-8-sig") for n in z.namelist() if n.endswith(".csv"))
+    else:
+        text = raw.decode("utf-8-sig", errors="replace")
+    con = store.db()
+    n = load_report(con, text, store_name)
+    m = match(con)
+    store.write_sheet_queue(con)
+    return {"temu_rows": n, "invoices_matched": m, "file": dest.name}
+
+
+STORES = ("Bussola Brands", "Love Boutique", "PuraVita Casa", "Spazio Sublime")
+
+
+def import_downloads():
+    """Import every TEMU order report waiting in the user's Downloads folder.
+    Store = a store name found in the file name (rename the file to add it),
+    otherwise Bussola Brands."""
+    from pathlib import Path
+    done = []
+    for f in sorted((Path.home() / "Downloads").glob("order_export*.csv")):
+        low = _norm(f.stem.replace("_", " ").replace("-", " "))
+        store_name = next((s for s in STORES if _norm(s) in low), "Bussola Brands")
+        done.append(import_file(f, store_name))
+    return done
 
 
 def sync_temu(full=False):

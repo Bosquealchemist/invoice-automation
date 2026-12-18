@@ -4,6 +4,7 @@
   python -m invoice_app run            download new invoices, parse them, queue Sheet rows
   python -m invoice_app run --all      same, but re-check the whole history (backfill)
   python -m invoice_app temu           read TEMU Seller Center orders and match PO numbers
+  python -m invoice_app temu-import <file.csv> [store]   load a TEMU orders report saved by hand
   python -m invoice_app status         show counts
 """
 import sys
@@ -38,6 +39,10 @@ def main(argv):
     elif cmd == "temu":
         from .temu import sync_temu
         sync_temu(full="--all" in argv)
+    elif cmd == "temu-import":
+        # temu-import <report.csv> [store name]
+        from .temu import import_file
+        print(import_file(argv[1], " ".join(argv[2:]) or "Bussola Brands"))
     elif cmd == "status":
         from .store import status
         status()

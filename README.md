@@ -43,12 +43,24 @@ Passwords are stored in Windows Credential Manager (service `invoice_app`), neve
 .\.venv\Scripts\python -m invoice_app run --all    # backfill the whole history
 .\.venv\Scripts\python -m invoice_app run --all BTS Lovecherry   # only some sources
 .\.venv\Scripts\python -m invoice_app temu --all   # re-import TEMU orders and re-match
+.\.venv\Scripts\python -m invoice_app temu-import <file.csv> [store]   # load a report saved by hand
 .\.venv\Scripts\python -m invoice_app status       # counts per supplier
 ```
+
+## TEMU orders report
+
+TEMU Seller Center signs out automated browsers, so the automatic download
+usually fails. The reliable way: in Seller Center > Order reports, request
+**All orders / CSV** and download it to **Downloads**. Every run imports any
+`order_export*.csv` found there and moves it into `data/` (it holds customer
+data). A report has no store column: put the store name in the file name
+(e.g. `order_export Love Boutique.csv`) for stores other than Bussola Brands.
 
 ## How TEMU matching works
 
 The TEMU listing SKU ("Contribution SKU") starts with the supplier code
-(`ENGEL-219893`, `BTS-373878`). A supplier invoice is matched to the TEMU PO of the
-same supplier with the same delivery postcode, ordered 0-6 days before the
-supplier order; the buyer name breaks ties.
+(`ENGEL-219893`, `BTS-373878`). Every plausible pair (invoice, TEMU order item)
+with the same supplier and delivery postcode, and the supplier order placed
+-1..6 days after the TEMU order, is scored (buyer name, then a 1-day gap is
+best). Pairs are assigned best-first and each TEMU item backs at most one invoice.
+Cancelled TEMU orders are ignored.
