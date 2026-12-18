@@ -109,7 +109,7 @@ def match(con):
         extra = json.loads(inv["extra"] or "{}")
         cp = re.sub(r"\D", "", str(extra.get("cp") or ""))[:5]
         odate = extra.get("pedido_fecha") or inv["invoice_date"]
-        if not cp or not odate:
+        if not cp or not odate or (inv["total"] or 0) < 0:   # credit notes never back an order
             continue
         od = date.fromisoformat(odate)
         for t in by_cp.get(cp, []):

@@ -48,10 +48,20 @@ def invoice_path(supplier, date_iso, invoice_no, ext=".pdf") -> Path:
     return d / f"{(date_iso or '')}_{safe(invoice_no)}{ext}"
 
 
+def _fix_mojibake(text: str) -> str:
+    """Some PDFs store UTF-8 bytes as Latin-1 ('ESTIMULACIÃ\\x93N' -> 'ESTIMULACIÓN')."""
+    def fix(m):
+        try:
+            return m[0].encode("latin-1").decode("utf-8")
+        except UnicodeError:
+            return m[0]
+    return re.sub(r"[\u00c2\u00c3][\u0080-\u00bf]", fix, text)
+
+
 def pdf_text(path) -> str:
     try:
         with pdfplumber.open(path) as pdf:
-            return "\n".join((p.extract_text() or "") for p in pdf.pages)
+            return _fix_mojibake("\n".join((p.extract_text() or "") for p in pdf.pages))
     except Exception:
         return ""
 
@@ -93,6 +103,20 @@ def download(ctx, url, dest: Path) -> bool:
     """Download with the logged-in browser session. Returns True if a PDF/file was saved."""
     r = ctx.request.get(url, timeout=90000)
     body = r.body()
+    # Dreamlove's invoice link returns a small page that first asks an internal
+    # server to build the PDF, then redirects to the real download.
+    if b"generar_pdf_factura.php" in body[:3000] and b"document.location" in body:
+        page = body.decode("utf-8", "replace")
+        gen = re.search(r'url:\s*"([^"]+)"[\s\S]*?data:\s*"([^"]+)"', page)
+        loc = re.search(r"document\.location\s*=\s*'([^']+)'", page)
+        if gen and loc:
+            try:
+                ctx.request.get(f"{gen[1]}?{gen[2]}", timeout=90000)
+            except Exception:
+                pass                       # the redirect target still works if the PDF exists
+            base = re.match(r"https?://[^/]+", url)[0]
+            r = ctx.request.get(f"{base}/{loc[1].lstrip('/')}", timeout=90000)
+            body = r.body()
     if r.status != 200 or len(body) < 200 or body[:15].lower().startswith(b"<!doctype html"):
         return False
     dest.write_bytes(body)

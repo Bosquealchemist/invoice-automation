@@ -65,8 +65,62 @@ def _finish(ctx, con, supplier, inv, url, ext=".pdf", lines=None):
 
 
 # ---------------------------------------------------------------- Dreamlove
+class _DreamloveOrders:
+    """Order list (mis_pedidos), read page by page only as far as needed.
+    The invoice has only our own address; the order PDF has the delivery address."""
+
+    def __init__(self, ctx):
+        self.ctx, self.page, self.n, self.done, self.orders = ctx, ctx.new_page(), 0, False, {}
+
+    def _next_page(self):
+        self.n += 1
+        url = "https://store.dreamlove.es/mp-1-50-mis_pedidos/" if self.n == 1 else \
+            f"https://store.dreamlove.es/mp-1-50-mis_pedidos-{self.n}/"
+        self.page.goto(url, timeout=90000)
+        rows = [r for r in _cells(self.page) if _get(r, "NUMERAC")[0]]
+        if not rows:
+            self.done = True
+        for r in rows:
+            no, links = _get(r, "NUMERAC")
+            pdf = next((h for h in links if "/presups/" in h), None)
+            self.orders[no.strip()] = {"fecha": iso_date(_get(r, "FECHA")[0]), "pdf": pdf}
+
+    def info(self, order_no):
+        """{'pedido_fecha', 'cp'} for an order, or {} if it is not found."""
+        order_no = (order_no or "").strip()
+        if not order_no:
+            return {}
+        while order_no not in self.orders and not self.done and self.n < 200:
+            self._next_page()
+        o = self.orders.get(order_no)
+        if not o:
+            return {}
+        out = {"pedido_fecha": o["fecha"]}
+        if o["pdf"]:
+            try:
+                r = self.ctx.request.get(o["pdf"], timeout=90000)
+                if r.status == 200 and r.body()[:4] == b"%PDF":
+                    import tempfile, os
+                    fd, tmp = tempfile.mkstemp(suffix=".pdf")
+                    os.close(fd)
+                    with open(tmp, "wb") as f:
+                        f.write(r.body())
+                    text = pdf_text(tmp)
+                    os.unlink(tmp)
+                    m = re.search(r"DIRECCI[ÓO]N ENTREGA[^\n]*?(?<![\d.,])(\d{5})(?![\d.,])", text, re.I)
+                    if m:
+                        out["cp"] = m[1]
+            except Exception as e:
+                _log(f"  [Dreamlove] order {order_no}: {e}")
+        return out
+
+    def close(self):
+        self.page.close()
+
+
 def dreamlove(ctx, con, full):
     page = ctx.new_page()
+    orders = _DreamloveOrders(ctx)
     saved, n = 0, 1
     while True:
         url = "https://store.dreamlove.es/mf-1-50-mis_facturas/" if n == 1 else \
@@ -92,11 +146,13 @@ def dreamlove(ctx, con, full):
                    "net": num(_get(r, "BASE")[0]), "vat": num(_get(r, "IVA")[0]),
                    "total": num(_get(r, "IMPORTE")[0]),
                    "extra": {"estado": _get(r, "ESTADO")[0]}}
+            inv["extra"].update(orders.info(inv["order_ref"]))
             if _finish(ctx, con, "Dreamlove", inv, links[0]):
                 saved += 1; new += 1
         if not new and not full:
             break
         n += 1
+    orders.close()
     page.close()
     return saved
 

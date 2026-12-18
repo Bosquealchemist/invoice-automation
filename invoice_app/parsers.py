@@ -208,7 +208,59 @@ def _postcode(text, exclude):
     return None
 
 
-SUPPLIER_PARSERS = {"BTS": bts, "Lovecherry": lovecherry, "NovaEngel": novaengel}
+# ------------------------------------------------------------------ Dreamlove
+# The description is on its own line(s); the next line carries
+# "D-229246 8435565912659 1 €2,95 21.00 % €3,57" (code, EAN, qty, net price, VAT, gross).
+DL_LINE = re.compile(r"^(?P<sku>[A-Z0-9][\w\-./]*(?: [A-Z0-9][\w\-./]*)*?)\s+(?:HS/INTRASTAT:\S+\s+)?(?:(?P<ean>\d{8,14})\s+)?(?P<qty>-?\d+)\s+"
+                     r"€\s?(?P<price>-?[\d.]*\d,\d\d)\s+[\d.]+\s*%\s+€\s?(?P<gross>-?[\d.]*\d,\d\d)")
+DL_FEE = re.compile(r"^(?:Dropshipping|Logistics:.*?|Portes.*?)\s+-?\d+\s+€\s?(?P<price>-?[\d.]*\d,\d\d)\s", re.I)
+# Returns put code and description on one line: "1011 BLACK LEG AVENUE - MEDIAS ... 1 €-4,03 21.00 % €-4,88"
+DL_INLINE = re.compile(r"^(?P<text>.+?)\s+(?P<qty>-?\d+)\s+€\s?(?P<price>-?[\d.]*\d,\d\d)\s+[\d.]+\s*%\s+€")
+DL_SKIP = re.compile(r"^(HS/INTRASTAT|Nº LOTE|N° LOTE|PAÍS ORIGEN|C[óo]digo Producto)", re.I)
+
+
+def dreamlove(text):
+    h = {"total": num(_find(text, r"^Total:\s*€\s?(-?[\d.]*\d,\d\d)"))}
+    m = re.search(r"Base Imponible\s+TOTAL IVA\s*\n\s*€\s?(-?[\d.]*\d,\d\d)\s+€\s?(-?[\d.]*\d,\d\d)\s+€\s?(-?[\d.]*\d,\d\d)",
+                  text)
+    if m:
+        h["net"], h["vat"] = num(m[2]), num(m[3])
+    out, desc, started, freight = [], [], False, 0.0
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith("Código Producto"):
+            started, desc = True, []
+            continue
+        if not started or not s:
+            continue
+        if s.startswith("Tot AD") or s.startswith("Total:"):
+            break
+        f = DL_FEE.match(s)
+        if f:
+            freight += num(f["price"]) or 0
+            desc = []
+            continue
+        mm = DL_LINE.match(s) if desc else None
+        sku = mm["sku"] if mm else None
+        if not mm:
+            mm = DL_INLINE.match(s)
+        if mm:
+            d = " ".join(desc).strip() if sku else mm["text"].strip()
+            # The € column before the VAT % is the net amount for the whole line.
+            qty, amount = num(mm["qty"]), num(mm["price"])
+            out.append({"sku": sku, "description": d, "brand": guess_brand(d), "qty": qty,
+                        "unit_price": round(amount / qty, 4) if qty else amount, "amount": amount})
+            desc = []
+            continue
+        if DL_SKIP.match(s):
+            continue
+        desc.append(s)
+    if freight:
+        h["freight"] = round(freight, 2)
+    return h, out
+
+
+SUPPLIER_PARSERS = {"BTS": bts, "Lovecherry": lovecherry, "NovaEngel": novaengel, "Dreamlove": dreamlove}
 
 
 def parse_lines(supplier, text):
