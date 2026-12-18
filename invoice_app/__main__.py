@@ -52,6 +52,9 @@ def main(argv):
         con = store.db()
         print(import_downloads(con))
         store.write_sheet_queue(con)
+    elif cmd == "temu-sales-reparse":
+        from .temu_sales import reparse
+        print("re-read", reparse(only_unsynced="--all" not in argv))
     elif cmd == "temu-sales-dates":
         # latest buyer invoice per store: the next request should start a few days before it
         from .temu_sales import last_dates

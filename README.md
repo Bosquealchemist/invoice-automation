@@ -81,9 +81,22 @@ Google Sheet tabs added for this (existing tabs and rows are never changed):
 | **Ventas líneas** | One row per product sold |
 | Facturas, columns L-M | The sales invoice and sale amount of each supplier invoice's PO |
 
+Notes:
+
+* TEMU allows at most 14 days per request and the last selectable day is today − 3;
+  the default range is already the last 14 days, so a daily request overlaps the
+  previous ones and already-imported invoice numbers are skipped.
+* Credit notes (`CN-...`) are stored with negative amounts, so they reduce the
+  sales of the month they were issued.
+* Claude in Chrome is used because it saves downloads without a dialog; Chrome must
+  be open and signed in to seller-eu.temu.com when the daily task runs.
+* If OCR loses the PO line, the PO is taken from the orders report (same store,
+  same order date, closest product title).
+
 ```powershell
-.\.venv\Scripts\python -m invoice_app temu-sales        # import zips waiting in Downloads
-.\.venv\Scripts\python -m invoice_app temu-sales-dates  # latest sales invoice per store
+.\.venv\Scripts\python -m invoice_app temu-sales            # import zips waiting in Downloads
+.\.venv\Scripts\python -m invoice_app temu-sales-dates      # latest sales invoice per store
+.\.venv\Scripts\python -m invoice_app temu-sales-reparse    # re-read unsynced sales PDFs (--all for every one)
 ```
 
 ## How TEMU matching works

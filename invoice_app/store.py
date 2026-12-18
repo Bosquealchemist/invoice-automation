@@ -118,7 +118,7 @@ def _rel(path):
         return path
 
 
-def build_sheet_queue(con, chunk=250):
+def build_sheet_queue(con, chunk=100):
     """Rows still to append, per tab, as plain value arrays for the Sheets
     append_values tool. null = leave the cell alone (the TEMU PO columns are
     filled by the header array formula)."""
@@ -152,7 +152,9 @@ def build_sheet_queue(con, chunk=250):
                             JOIN sales_invoices s USING (invoice_no)
                             WHERE s.synced=0 AND s.store!='Tienda desconocida'
                             ORDER BY s.invoice_date, s.store, l.invoice_no, l.line_no"""):
-        sale_line_rows.append([r["store"], r["invoice_no"], r["invoice_date"], r["line_no"], r["description"],
+        desc = r["description"] or ""
+        desc = desc if len(desc) <= 140 else desc[:137].rsplit(" ", 1)[0] + "…"
+        sale_line_rows.append([r["store"], r["invoice_no"], r["invoice_date"], r["line_no"], desc,
                                r["qty"], r["unit_net"], r["vat_rate"] / 100 if r["vat_rate"] is not None else None,
                                r["amount_gross"], r["po"]])
     batches = []

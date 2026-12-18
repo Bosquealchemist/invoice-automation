@@ -78,6 +78,9 @@ STOP = re.compile(r"^(Total de la factura|Tasa de IVA|\d/\d$|Total\s)", re.I)
 def parse(text):
     """Header, VAT totals and item lines of one buyer tax invoice (OCR text)."""
     t = text.replace("\u20ac", "€")
+    t = re.sub(r"(\d) +,(\d{2})", r"\1,\2", t)            # OCR: "-1 ,97€" -> "-1,97€"
+    # OCR splits digits in the VAT summary ("21% 1 2,17€"); there is no quantity column there
+    t = re.sub(r"(?m)^((?:\d{1,2}\s?%|Total)\s+-?)(\d) (\d+,\d{2}\s?€)", r"\1\2\3", t)
     one = lambda pat: (m[1].strip() if (m := re.search(pat, t, re.I | re.M)) else None)
     inv = {}
     no = one(r"N[úu]mero de factura:\s*([^\n]+)") or one(r"Invoice (?:number|no\.?):\s*([^\n]+)")
@@ -86,9 +89,13 @@ def parse(text):
     m = re.search(r"PO-\d{3}-\d{10,}", re.sub(r"\s+", "", po_line or ""))
     inv["po"] = m[0] if m else None
     inv["order_date"] = _date(one(r"Fecha del pedido:\s*([^\n]+)") or one(r"Order date:\s*([^\n]+)"))
-    inv["invoice_date"] = _date(one(r"Fecha de factura[^:\n]*:\s*([^\n]+)") or one(r"Invoice date[^:\n]*:\s*([^\n]+)"))
-    tot = one(r"Total de la factura:\s*" + MONEY) or one(r"Invoice total:\s*" + MONEY)
+    inv["invoice_date"] = _date(one(r"Fecha de factura[^:\n]*:\s*([^\n]+)") or one(r"Fecha de la nota de cr[ée]dito:\s*([^\n]+)")
+                                or one(r"Invoice date[^:\n]*:\s*([^\n]+)"))
+    tot = (one(r"Total de la (?:factura|nota de cr[ée]dito):\s*" + MONEY)
+           or one(r"^Total de la (?:factura de impuestos|nota de cr[ée]dito)\s+" + MONEY) or one(r"Invoice total:\s*" + MONEY))
     inv["total"] = _money(tot) if tot else None
+    m = re.search(r"Nota de cr[ée]dito para la\s+([A-Z]+-[A-Z]{2}-[\d-]+)", t)
+    inv["refunds"] = m[1] if m else None
     credit = bool(re.search(r"rectificativa|abono|nota de cr[ée]dito|credit note", t, re.I)) \
         or (inv["invoice_no"] or "").upper().startswith(("CN", "RECT"))
     inv["kind"] = "abono" if credit else "factura"
@@ -126,9 +133,16 @@ def parse(text):
     inv["net"], inv["vat"] = net_vat if net_vat else (None, None)
     if inv["total"] is None and net_vat:
         inv["total"] = round(sum(net_vat), 2)
-    # OCR check: net + VAT must equal the total; otherwise keep what the total says only
-    if inv["net"] is not None and inv["total"] is not None and abs(inv["net"] + inv["vat"] - inv["total"]) > 0.02:
-        inv["net"] = inv["vat"] = None
+    # OCR check: net + VAT must equal the total. If not, and every line has the same VAT
+    # rate, base and VAT are worked out from the total (the most reliably read figure).
+    if inv["total"] is not None and (inv["net"] is None or abs(inv["net"] + inv["vat"] - inv["total"]) > 0.02):
+        rates = {l["vat_rate"] for l in lines} | {float(r) for r in re.findall(r"(?m)^(\d{1,2})\s?%\s", t)}
+        if len(rates) == 1:
+            r = rates.pop()
+            inv["net"] = round(inv["total"] / (1 + r / 100), 2)
+            inv["vat"] = round(inv["total"] - inv["net"], 2)
+        else:
+            inv["net"] = inv["vat"] = None
     inv["ship_net"] = round(ship_net, 2)
     inv["items_net"] = round(inv["net"] - ship_net, 2) if inv["net"] is not None else None
     if credit:
@@ -137,6 +151,22 @@ def parse(text):
                 inv[k] = -abs(inv[k])
     for ln in lines:
         ln["description"] = re.sub(r"\s+", " ", ln["description"])[:300]
+    return inv, lines
+
+
+def read(path):
+    """OCR + parse one PDF. OCR now and then drops a whole line; if the PO line is
+    the one lost, the page is read again at other resolutions."""
+    from .common import pdf_text
+    inv, lines = parse(pdf_text(path))
+    if not inv["po"]:
+        from .ocr import pdf_ocr_region
+        for scale in (3.0, 2.0, 4.0):
+            txt = pdf_ocr_region(path, (0, 0.15, 0.55, 0.32), scale=scale)   # the "Información del pedido" block
+            m = re.search(r"PO-\d{3}-\d{10,}", re.sub(r"(?<=\d) (?=\d)", "", txt))
+            if m:
+                inv["po"] = m[0]
+                break
     return inv, lines
 
 
@@ -169,19 +199,36 @@ def _store_for(con, inv):
 
 
 # ---------------------------------------------------------------- import
+def _po_from_orders(con, inv, lines, store_name):
+    """Last resort when OCR lost the PO line: the order of that store placed that
+    day whose product title best matches the invoiced product (not already invoiced)."""
+    if not inv.get("order_date") or not lines:
+        return None
+    from difflib import SequenceMatcher
+    from .temu import _norm
+    want = _norm(lines[0]["description"])[:120]
+    best, best_s = None, 0.0
+    for po, title in con.execute("""SELECT po, title FROM temu_orders WHERE store=? AND order_date=?
+                                    AND po NOT IN (SELECT po FROM sales_invoices WHERE po IS NOT NULL AND kind='factura')""",
+                                 (store_name, inv["order_date"])):
+        s = SequenceMatcher(None, want, _norm(title)[:120]).ratio()
+        if s > best_s:
+            best, best_s = po, s
+    return best if best_s >= 0.6 else None
+
+
 def _has(con, invoice_no):
     return con.execute("SELECT 1 FROM sales_invoices WHERE invoice_no=?", (invoice_no,)).fetchone() is not None
 
 
 def import_pdf(con, pdf_bytes, name_hint):
     """OCR, parse and file one invoice PDF. Returns the invoice number or None if known."""
-    from .common import pdf_text
     hint = Path(name_hint).stem.replace(" ", "")
     if _has(con, hint):
         return None
     tmp = DATA_DIR / "_sale_tmp.pdf"
     tmp.write_bytes(pdf_bytes)
-    inv, lines = parse(pdf_text(tmp))
+    inv, lines = read(tmp)
     # the file name is TEMU's own invoice number: trust it over OCR
     if re.match(r"^[A-Z]+-[A-Z]{2}-\d+-\d{4}-\d+$", hint):
         inv["invoice_no"] = hint
@@ -190,6 +237,8 @@ def import_pdf(con, pdf_bytes, name_hint):
         tmp.unlink(missing_ok=True)
         return None
     store_name = _store_for(con, inv) or "Tienda desconocida"
+    if not inv["po"]:
+        inv["po"] = _po_from_orders(con, inv, lines, store_name)
     month = (inv["invoice_date"] or datetime.now().date().isoformat())[:7]
     dest = SALES_DIR / store_name / month / f"{inv['invoice_date'] or 'sin-fecha'}_{inv['invoice_no']}.pdf"
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -254,6 +303,36 @@ def fix_stores(con):
                 shutil.move(str(old), dest)
             con.execute("UPDATE sales_invoices SET store=?, file_path=? WHERE invoice_no=?", (s, str(dest), r["invoice_no"]))
     con.commit()
+
+
+def reparse(con=None, only_unsynced=True):
+    """Read the filed PDFs again with the current parser (after a parser fix)."""
+    from . import store
+    con = con or store.db()
+    q = "SELECT invoice_no, file_path FROM sales_invoices" + (" WHERE synced=0" if only_unsynced else "")
+    n = 0
+    for no, f in con.execute(q).fetchall():
+        inv, lines = read(f)
+        old = Path(f)
+        if inv["invoice_date"] and old.name.startswith("sin-fecha_") and old.exists():
+            dest = old.parent.parent / inv["invoice_date"][:7] / old.name.replace("sin-fecha", inv["invoice_date"])
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), dest)
+            con.execute("UPDATE sales_invoices SET file_path=? WHERE invoice_no=?", (str(dest), no))
+        con.execute("""UPDATE sales_invoices SET po=COALESCE(?, po), order_date=COALESCE(?, order_date),
+                       invoice_date=COALESCE(?, invoice_date), items_net=?, ship_net=?, net=?, vat=?, total=?, kind=?
+                       WHERE invoice_no=?""",
+                    (inv["po"], inv["order_date"], inv["invoice_date"], inv["items_net"], inv["ship_net"],
+                     inv["net"], inv["vat"], inv["total"], inv["kind"], no))
+        con.execute("DELETE FROM sales_lines WHERE invoice_no=?", (no,))
+        for i, ln in enumerate(lines, 1):
+            con.execute("""INSERT INTO sales_lines (invoice_no, line_no, description, qty, unit_net, vat_rate,
+                           unit_gross, amount_gross) VALUES (?,?,?,?,?,?,?,?)""",
+                        (no, i, ln["description"], ln["qty"], ln["unit_net"], ln["vat_rate"], ln["unit_gross"],
+                         ln["amount_gross"]))
+        n += 1
+    con.commit()
+    return n
 
 
 def last_dates(con=None):

@@ -42,6 +42,20 @@ async def _ocr_image(pil_image, lang="es-ES"):
     return "\n".join(" ".join(t for _, t in sorted(r)) for r in rows)
 
 
+def pdf_ocr_region(path, box, scale=3.0, page_no=0) -> str:
+    """OCR one area of a page; box = (left, top, right, bottom) as fractions of the page.
+    A small area is read more reliably than a crowded full page."""
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        img = pdf[page_no].render(scale=scale).to_pil()
+    finally:
+        pdf.close()
+    w, h = img.size
+    img = img.crop((int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h)))
+    with ThreadPoolExecutor(1) as ex:
+        return ex.submit(asyncio.run, _ocr_image(img)).result()
+
+
 def pdf_ocr_text(path, scale=3.0) -> str:
     """OCR every page. Scale 3 (~216 dpi) keeps small print readable within
     the engine's maximum image size."""
