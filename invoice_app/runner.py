@@ -92,6 +92,13 @@ def run(full=False, only=None):
                                       "Seller Center > Order reports into Downloads; the next run imports it."}
         if imported:
             report["temu"]["imported_from_downloads"] = imported
+        # TEMU buyer tax invoices (sales), after the orders reports so each PO's store is known
+        try:
+            from .temu_sales import import_downloads as import_sales
+            report["temu_sales"] = {"ok": True, **import_sales(con)}
+        except Exception as e:
+            traceback.print_exc()
+            report["temu_sales"] = {"ok": False, "error": str(e)[:300]}
     report["sheet_rows_queued"] = store.write_sheet_queue(con)
     report["finished"] = datetime.now().isoformat(timespec="seconds")
     (LOG_DIR / f"run_{datetime.now():%Y%m%d_%H%M%S}.json").write_text(

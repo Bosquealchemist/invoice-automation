@@ -57,6 +57,35 @@ usually fails. The reliable way: in Seller Center > Order reports, request
 data). A report has no store column: put the store name in the file name
 (e.g. `order_export Love Boutique.csv`) for stores other than Bussola Brands.
 
+## TEMU sales (buyer tax invoices) and P&L
+
+Seller Center > Finances > Tax document library > **Buyer tax invoice** gives, per
+store and date range, a zip of the invoices issued to TEMU customers. The daily
+Claude task requests it for each store (Bussola Brands, Love Boutique, PuraVita
+Casa) in Chrome, which saves `<from>-<to>-invoice.zip` in Downloads. The run then:
+
+* reads each PDF with the Windows OCR (`temu_sales.py`): invoice number, PO, order
+  and invoice dates, products, shipping, base, VAT and total (base + VAT is checked
+  against the total);
+* files it as `Facturas/TEMU Ventas/<tienda>/<YYYY-MM>/<fecha>_<nº factura>.pdf`
+  (the store comes from the PO in the orders reports, then from the seller number
+  in the invoice number);
+* moves the zip to `data/temu_invoice_zips/` (it holds customer addresses).
+
+Google Sheet tabs added for this (existing tabs and rows are never changed):
+
+| Tab | Content |
+|---|---|
+| **P&L** | Per month: sales, supplier purchases, gross margin, VAT charged / paid / to settle; per store and month: margin of each sale against its matched supplier invoice. All formulas. |
+| **Ventas TEMU** | One row per sales invoice; supplier cost, supplier, margin and status are looked up by PO from Facturas |
+| **Ventas líneas** | One row per product sold |
+| Facturas, columns L-M | The sales invoice and sale amount of each supplier invoice's PO |
+
+```powershell
+.\.venv\Scripts\python -m invoice_app temu-sales        # import zips waiting in Downloads
+.\.venv\Scripts\python -m invoice_app temu-sales-dates  # latest sales invoice per store
+```
+
 ## How TEMU matching works
 
 The TEMU listing SKU ("Contribution SKU") starts with the supplier code

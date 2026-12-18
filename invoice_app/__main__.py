@@ -5,6 +5,8 @@
   python -m invoice_app run --all      same, but re-check the whole history (backfill)
   python -m invoice_app temu           read TEMU Seller Center orders and match PO numbers
   python -m invoice_app temu-import <file.csv> [store]   load a TEMU orders report saved by hand
+  python -m invoice_app temu-sales     import TEMU buyer tax invoice zips from Downloads
+  python -m invoice_app temu-sales-dates   latest buyer invoice date per store
   python -m invoice_app status         show counts
 """
 import sys
@@ -43,6 +45,17 @@ def main(argv):
         # temu-import <report.csv> [store name]
         from .temu import import_file
         print(import_file(argv[1], " ".join(argv[2:]) or "Bussola Brands"))
+    elif cmd == "temu-sales":
+        # import TEMU buyer-invoice zips from Downloads and queue them for the Sheet
+        from . import store
+        from .temu_sales import import_downloads
+        con = store.db()
+        print(import_downloads(con))
+        store.write_sheet_queue(con)
+    elif cmd == "temu-sales-dates":
+        # latest buyer invoice per store: the next request should start a few days before it
+        from .temu_sales import last_dates
+        print(last_dates())
     elif cmd == "status":
         from .store import status
         status()
