@@ -79,6 +79,7 @@ Google Sheet tabs added for this (existing tabs and rows are never changed):
 | **P&L** | Per month: sales, supplier purchases, gross margin, VAT charged / paid / to settle; per store and month: margin of each sale against its matched supplier invoice. All formulas. |
 | **Ventas TEMU** | One row per sales invoice; supplier cost, supplier, margin and status are looked up by PO from Facturas |
 | **Ventas líneas** | One row per product sold |
+| **Comisiones TEMU** | One row per TEMU fee charge (see below) |
 | Facturas, columns L-M | The sales invoice and sale amount of each supplier invoice's PO |
 
 Notes:
@@ -97,6 +98,34 @@ Notes:
 .\.venv\Scripts\python -m invoice_app temu-sales            # import zips waiting in Downloads
 .\.venv\Scripts\python -m invoice_app temu-sales-dates      # latest sales invoice per store
 .\.venv\Scripts\python -m invoice_app temu-sales-reparse    # re-read unsynced sales PDFs (--all for every one)
+```
+
+## TEMU fees (commission and shipping labels)
+
+Tax document library > **Seller tax invoice** lists TEMU's own invoices to the
+business (Whaleco Technology Limited, Ireland): service fee (commission), its
+credit notes and shipping label fees. They are issued around the 3rd of each
+month for the previous month, one per store, each with one line per TEMU PO.
+
+"View Details" opens a print dialog, so the daily task (days 3-15 of each month)
+first silences `window.print` and records the page's
+`/sellerinvoice/detail` responses, clicks every "View Details", and saves them
+all as `temu-fees-<date>.json` in Downloads. The run (`temu_fees.py`) then:
+
+* stores each invoice and its lines; credit notes are negative;
+* gives each line the store of its PO (orders report, then sales invoices);
+* files a copy as `Facturas/TEMU Comisiones/<YYYY-MM>/<fecha>_<nº factura>.json`
+  and moves the capture to `data/temu_fee_json/`.
+
+Sheet: tab **Comisiones TEMU** (one row per charge); **Ventas TEMU** columns R-S
+(fees of that PO, net margin after fees); **P&L** columns L-O (commission,
+labels, net margin after TEMU) and AA-AB in the per-store table. Fees count in
+the month of the charge, so the current month has none until TEMU invoices it.
+These invoices carry 0% VAT under the reverse charge: in Spain the VAT is
+self-assessed in modelo 303 and the operations go in modelo 349.
+
+```powershell
+.\.venv\Scripts\python -m invoice_app temu-fees   # import temu-fees-*.json waiting in Downloads
 ```
 
 ## How TEMU matching works

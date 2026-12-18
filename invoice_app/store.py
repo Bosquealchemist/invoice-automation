@@ -32,8 +32,9 @@ def db():
     cols = [r[1] for r in con.execute("PRAGMA table_info(invoices)")]
     if "po_synced" not in cols:
         con.execute("ALTER TABLE invoices ADD COLUMN po_synced TEXT")
-    from .temu_sales import ensure_schema
-    ensure_schema(con)
+    from . import temu_fees, temu_sales
+    temu_sales.ensure_schema(con)
+    temu_fees.ensure_schema(con)
     return con
 
 
@@ -74,7 +75,7 @@ def save_invoice(con, inv: dict, lines: list[dict]):
 # (one row per invoice match); the 'TEMU PO' columns of Facturas/Líneas are a
 # single XLOOKUP array formula in the header, so they stay right even when the
 # user sorts or filters, and a PO found days later needs no row edit.
-SHEET_IDS = {"Facturas": 0, "Líneas": 1, "TEMU": 2, "Ventas TEMU": 3, "Ventas líneas": 4}
+SHEET_IDS = {"Facturas": 0, "Líneas": 1, "TEMU": 2, "Ventas TEMU": 3, "Ventas líneas": 4, "Comisiones TEMU": 6}
 
 
 def _cell(v, kind=None):
@@ -157,9 +158,18 @@ def build_sheet_queue(con, chunk=100):
         sale_line_rows.append([r["store"], r["invoice_no"], r["invoice_date"], r["line_no"], desc,
                                r["qty"], r["unit_net"], r["vat_rate"] / 100 if r["vat_rate"] is not None else None,
                                r["amount_gross"], r["po"]])
+    # TEMU fee invoices, one row per charge (PO). Held back while the store is unknown.
+    fee_rows = []
+    for r in con.execute("""SELECT l.*, f.kind, f.biz_month, f.invoice_date, f.reverse_charge, f.file_path
+                            FROM fee_lines l JOIN fee_invoices f USING (invoice_no)
+                            WHERE l.synced=0 AND l.store!='Tienda desconocida'
+                            ORDER BY l.fee_date, l.store, l.invoice_no, l.line_no"""):
+        fee_rows.append([r["store"], r["invoice_no"], r["kind"], _txt(r["biz_month"]), r["invoice_date"], r["po"],
+                         r["fee_date"], r["net"], r["vat"], r["total"], "Sí" if r["reverse_charge"] else "No",
+                         _rel(r["file_path"])])
     batches = []
     for sheet, rows in (("Facturas", inv_rows), ("Líneas", line_rows), ("TEMU", temu_rows),
-                        ("Ventas TEMU", sale_rows), ("Ventas líneas", sale_line_rows)):
+                        ("Ventas TEMU", sale_rows), ("Ventas líneas", sale_line_rows), ("Comisiones TEMU", fee_rows)):
         for i in range(0, len(rows), chunk):
             batches.append({"range": f"'{sheet}'!A1", "values": rows[i:i + chunk]})
     return batches, len(inv_rows), len(line_rows), len(temu_rows)
@@ -190,6 +200,7 @@ def mark_synced(con):
     """Call after every batch of sheet_queue.json was written to the Sheet."""
     con.execute("UPDATE invoices SET synced=1 WHERE synced=0")
     con.execute("UPDATE sales_invoices SET synced=1 WHERE synced=0 AND store!='Tienda desconocida'")
+    con.execute("UPDATE fee_lines SET synced=1 WHERE synced=0 AND store!='Tienda desconocida'")
     con.execute("""UPDATE invoices SET po_synced = (SELECT temu_po FROM lines l WHERE l.supplier=invoices.supplier
                    AND l.invoice_no=invoices.invoice_no AND l.line_no=1)""")
     con.commit()
@@ -208,3 +219,6 @@ def status():
     for r in con.execute("SELECT store, COUNT(*) n, MIN(invoice_date) a, MAX(invoice_date) b, SUM(net) base, "
                          "SUM(net IS NULL) unreadable, SUM(synced=0) pending FROM sales_invoices GROUP BY store"):
         print("ventas", dict(r))
+    for r in con.execute("SELECT l.store, f.kind, COUNT(*) n, SUM(l.net) base, SUM(l.synced=0) pending "
+                         "FROM fee_lines l JOIN fee_invoices f USING (invoice_no) GROUP BY l.store, f.kind"):
+        print("comisiones", dict(r))

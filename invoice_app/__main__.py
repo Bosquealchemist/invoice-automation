@@ -7,6 +7,7 @@
   python -m invoice_app temu-import <file.csv> [store]   load a TEMU orders report saved by hand
   python -m invoice_app temu-sales     import TEMU buyer tax invoice zips from Downloads
   python -m invoice_app temu-sales-dates   latest buyer invoice date per store
+  python -m invoice_app temu-fees      import TEMU fee invoices (temu-fees-*.json) from Downloads
   python -m invoice_app status         show counts
 """
 import sys
@@ -49,6 +50,13 @@ def main(argv):
         # import TEMU buyer-invoice zips from Downloads and queue them for the Sheet
         from . import store
         from .temu_sales import import_downloads
+        con = store.db()
+        print(import_downloads(con))
+        store.write_sheet_queue(con)
+    elif cmd == "temu-fees":
+        # import TEMU fee-invoice captures (temu-fees-*.json) from Downloads and queue them for the Sheet
+        from . import store
+        from .temu_fees import import_downloads
         con = store.db()
         print(import_downloads(con))
         store.write_sheet_queue(con)
