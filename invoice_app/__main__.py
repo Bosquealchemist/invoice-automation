@@ -1,0 +1,49 @@
+"""Command line entry point.
+
+  python -m invoice_app login          open a browser to sign in to every site (once)
+  python -m invoice_app run            download new invoices, parse them, queue Sheet rows
+  python -m invoice_app run --all      same, but re-check the whole history (backfill)
+  python -m invoice_app temu           read TEMU Seller Center orders and match PO numbers
+  python -m invoice_app status         show counts
+"""
+import sys
+
+
+def main(argv):
+    cmd = argv[0] if argv else "run"
+    if cmd == "login":
+        from .browser import login_window
+        login_window(argv[1:] or None)
+    elif cmd == "set-password":
+        from .credentials import set_password
+        set_password(argv[1] if len(argv) > 1 else "Dreamlove")
+    elif cmd == "probe":
+        from .probe import main as probe
+        probe(argv[1])
+    elif cmd == "run":
+        from .runner import run
+        only = [a for a in argv[1:] if not a.startswith("--")] or None
+        run(full="--all" in argv, only=only)
+    elif cmd == "queue":
+        from . import store
+        n = store.write_sheet_queue(store.db(), full="--all" in argv)
+        print(open(store.SHEET_QUEUE, encoding="utf-8").read()[:400])
+    elif cmd == "mark-synced":
+        from . import store
+        store.mark_synced(store.db())
+        print("Sheet sync recorded.")
+    elif cmd == "reparse":
+        from .runner import reparse
+        reparse()
+    elif cmd == "temu":
+        from .temu import sync_temu
+        sync_temu(full="--all" in argv)
+    elif cmd == "status":
+        from .store import status
+        status()
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

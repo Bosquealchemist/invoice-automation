@@ -1,0 +1,94 @@
+"""Daily run: download new invoices from every supplier, then write the queue of
+rows for the Google Sheet. One supplier failing never stops the others."""
+import json
+import traceback
+from datetime import datetime
+
+from . import store
+from .browser import open_context
+from .config import LOG_DIR
+from .suppliers import ALL
+
+
+def reparse():
+    """Re-read every saved PDF with the current parsers (no downloading).
+    Header values from the supplier website are kept; empty ones are filled.
+    Nova Engel lines come from its website, so they are left alone."""
+    from .common import pdf_text
+    from .parsers import parse_lines
+    con = store.db()
+    n = 0
+    for inv in [dict(r) for r in con.execute("SELECT * FROM invoices")]:
+        if not inv["file_path"] or not inv["file_path"].lower().endswith(".pdf"):
+            continue
+        p = parse_lines(inv["supplier"], pdf_text(inv["file_path"]))
+        h = p["header"]
+        extra = json.loads(inv["extra"] or "{}")
+        for k in ("cp", "freight"):
+            if h.get(k):
+                extra[k] = h[k]
+        for k in ("net", "vat", "total", "invoice_date", "order_ref"):
+            if inv.get(k) in (None, "") and h.get(k) not in (None, ""):
+                inv[k] = h[k]
+        inv["extra"] = extra
+        if inv["supplier"] == "NovaEngel":
+            lines = [dict(r) for r in con.execute(
+                "SELECT * FROM lines WHERE supplier=? AND invoice_no=? ORDER BY line_no",
+                (inv["supplier"], inv["invoice_no"]))]
+            for ln in lines:
+                ln["brand"] = None
+        else:
+            lines = p["lines"]
+        keep = {k: inv[k] for k in ("file_path", "source_url")}
+        store.save_invoice(con, {**inv, **keep}, lines)
+        n += 1
+    from .temu import match
+    m = match(con)
+    store.write_sheet_queue(con)
+    print(f"re-parsed {n} invoices, matched {m} to TEMU")
+
+
+def run(full=False, only=None):
+    con = store.db()
+    report = {"started": datetime.now().isoformat(timespec="seconds"), "full": full, "suppliers": {}}
+    with open_context(headless=True) as ctx:
+        try:
+            from .suppliers import refresh_brands
+            report["brands_known"] = refresh_brands(ctx)
+        except Exception as e:
+            report["brands_known"] = f"error: {e}"[:200]
+        for name, fn in ALL.items():
+            if only and name not in only:
+                continue
+            print(f"== {name}", flush=True)
+            try:
+                n = fn(ctx, con, full)
+                report["suppliers"][name] = {"ok": True, "new": n}
+            except Exception as e:
+                traceback.print_exc()
+                report["suppliers"][name] = {"ok": False, "error": str(e)[:300]}
+        if not only or "Gmail" in only:
+            print("== Gmail", flush=True)
+            try:
+                from .gmail import collect
+                report["suppliers"]["Gmail"] = {"ok": True, "new": collect(con, full)}
+            except Exception as e:
+                traceback.print_exc()
+                report["suppliers"]["Gmail"] = {"ok": False, "error": str(e)[:300]}
+        try:
+            if only and "TEMU" not in only:
+                raise StopIteration
+            from .temu import sync_temu_ctx
+            report["temu"] = sync_temu_ctx(ctx, con, full)
+        except StopIteration:
+            report["temu"] = {"ok": True, "skipped": True}
+        except Exception as e:
+            traceback.print_exc()
+            report["temu"] = {"ok": False, "error": str(e)[:300]}
+    report["sheet_rows_queued"] = store.write_sheet_queue(con)
+    report["finished"] = datetime.now().isoformat(timespec="seconds")
+    (LOG_DIR / f"run_{datetime.now():%Y%m%d_%H%M%S}.json").write_text(
+        json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+    (LOG_DIR / "last_run.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(report, indent=1, ensure_ascii=False))
+    return report

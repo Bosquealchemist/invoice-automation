@@ -1,0 +1,13 @@
+# Never commit: invoices, customer data, browser sessions, local DB, logs
+Facturas/
+data/
+logs/
+.profile/
+.venv/
+__pycache__/
+*.pyc
+*.pdf
+*.csv
+*.xlsx
+*.sqlite
+.env
