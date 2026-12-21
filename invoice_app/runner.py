@@ -132,6 +132,12 @@ def run(full=False, only=None):
         except Exception as e:
             traceback.print_exc()
             report["temu_fees"] = {"ok": False, "error": str(e)[:300]}
+        try:
+            from .temu_payments import import_downloads as import_payments
+            report["temu_payments"] = {"ok": True, **import_payments(con)}
+        except Exception as e:
+            traceback.print_exc()
+            report["temu_payments"] = {"ok": False, "error": str(e)[:300]}
     report["sheet_rows_queued"] = store.write_sheet_queue(con)
     try:
         report["orders_snapshot"] = store.write_orders_snapshot(con)

@@ -220,8 +220,10 @@ def write_orders_snapshot(con):
     # the order, and billed around the 3rd of the next month. Until then it is estimated here:
     # only for POs without a fee invoice line, dated order date + 4 days but never inside a
     # month TEMU has already billed. Shipping-label fees cannot be estimated (0).
-    billed = {r[0] for r in con.execute("SELECT DISTINCT po FROM fee_lines WHERE po IS NOT NULL")}
-    last = con.execute("SELECT MAX(fee_date) FROM fee_lines").fetchone()[0]
+    commission = """SELECT {} FROM fee_lines l JOIN fee_invoices f USING (invoice_no)
+                    WHERE f.kind NOT IN ('Multa TEMU', 'Publicidad TEMU', 'Otro cargo TEMU')"""
+    billed = {r[0] for r in con.execute(commission.format("DISTINCT l.po") + " AND l.po IS NOT NULL")}
+    last = con.execute(commission.format("MAX(l.fee_date)")).fetchone()[0]
     first_open = date.fromisoformat(last[:10]) + timedelta(days=1) if last else None
     pos = {}
     for r in con.execute("""SELECT * FROM temu_orders WHERE items_net IS NOT NULL AND order_date IS NOT NULL

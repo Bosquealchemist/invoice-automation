@@ -9,6 +9,7 @@
   python -m invoice_app temu-sales-dates   latest buyer invoice date per store
   python -m invoice_app temu-fees      import TEMU fee invoices (temu-fees-*.json) from Downloads
   python -m invoice_app reparse [Supplier ...]   re-read saved PDFs (e.g. reparse PRODAC) and re-match TEMU
+  python -m invoice_app temu-payments  import TEMU payments reports (fines, ads, other charges) from Downloads
   python -m invoice_app status         show counts
 """
 import sys
@@ -69,6 +70,14 @@ def main(argv):
         con = store.db()
         print(import_downloads(con))
         store.write_sheet_queue(con)
+    elif cmd == "temu-payments":
+        # import TEMU payments reports (ES-<Store>-Reports-*.csv) from Downloads: fines and other charges
+        from . import store
+        from .temu_payments import import_downloads
+        con = store.db()
+        print(import_downloads(con))
+        store.write_sheet_queue(con)
+        print("orders snapshot", store.write_orders_snapshot(con))
     elif cmd == "temu-sales-reparse":
         from .temu_sales import reparse
         print("re-read", reparse(only_unsynced="--all" not in argv))
