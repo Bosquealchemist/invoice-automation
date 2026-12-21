@@ -8,6 +8,7 @@
   python -m invoice_app temu-sales     import TEMU buyer tax invoice zips from Downloads
   python -m invoice_app temu-sales-dates   latest buyer invoice date per store
   python -m invoice_app temu-fees      import TEMU fee invoices (temu-fees-*.json) from Downloads
+  python -m invoice_app reparse [Supplier ...]   re-read saved PDFs (e.g. reparse PRODAC) and re-match TEMU
   python -m invoice_app status         show counts
 """
 import sys
@@ -38,7 +39,7 @@ def main(argv):
         print("Sheet sync recorded.")
     elif cmd == "reparse":
         from .runner import reparse
-        reparse()
+        reparse([a for a in argv[1:] if not a.startswith("--")] or None)
     elif cmd == "temu":
         from .temu import sync_temu
         sync_temu(full="--all" in argv)
@@ -46,6 +47,14 @@ def main(argv):
         # temu-import <report.csv> [store name]
         from .temu import import_file
         print(import_file(argv[1], " ".join(argv[2:]) or "Bussola Brands"))
+    elif cmd == "temu-orders":
+        # import order reports waiting in Downloads, re-match, queue Sheet rows and the 'Pedidos TEMU' snapshot
+        from . import store
+        from .temu import import_downloads, match
+        print(import_downloads())
+        con = store.db()
+        print("matched", match(con), "| queued", store.write_sheet_queue(con),
+              "| orders snapshot", store.write_orders_snapshot(con))
     elif cmd == "temu-sales":
         # import TEMU buyer-invoice zips from Downloads and queue them for the Sheet
         from . import store

@@ -1,4 +1,4 @@
-"""One persistent Edge profile shared by every scraper, so a login done once with
+"""One persistent Chrome profile shared by every scraper, so a login done once with
 `python -m invoice_app login` is reused by the daily run.
 
 Some sites (TEMU, Dreamlove) use session-only cookies, which a browser drops when
@@ -13,6 +13,7 @@ from playwright.sync_api import sync_playwright
 from .config import PROFILE_DIR, LOGIN_URLS
 
 COOKIE_FILE = PROFILE_DIR / "session_cookies.json"
+CHANNEL = "chrome"   # the Google Chrome installed on Windows (was "msedge")
 
 
 def _restore(ctx):
@@ -35,7 +36,7 @@ def open_context(headless: bool = True):
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
             str(PROFILE_DIR),
-            channel="msedge",   # use the Edge already installed on Windows
+            channel=CHANNEL,
             headless=headless,
             accept_downloads=True,
             locale="es-ES",
@@ -54,7 +55,7 @@ def login_window(sites=None):
     Cookies are saved every few seconds, so closing the window keeps the logins."""
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
-            str(PROFILE_DIR), channel="msedge", headless=False, locale="es-ES",
+            str(PROFILE_DIR), channel=CHANNEL, headless=False, locale="es-ES",
             viewport={"width": 1400, "height": 900})
         _restore(ctx)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()

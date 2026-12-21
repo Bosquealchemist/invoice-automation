@@ -100,10 +100,23 @@ def collect(con, full=False):
                    "order_ref": h.get("order_ref"), "net": h.get("net"), "vat": h.get("vat"),
                    "total": h.get("total"), "file_path": str(dest),
                    "source_url": f"gmail:{_dec(msg.get('Message-ID'))}",
-                   "extra": {"subject": subject, "from": sender, "cp": h.get("cp")}}
+                   "extra": {"subject": subject, "from": sender, "cp": h.get("cp"),
+                             **{k: h[k] for k in ("refs", "cps") if h.get(k)}}}
             store.save_invoice(con, inv, parsed["lines"])
             print(f"  [Gmail] {supplier} {key} {inv['invoice_date']} total={inv['total']}", flush=True)
             saved += 1
+    # PRODAC order/shipment spreadsheets (delivery postcodes for the TEMU matcher)
+    from .prodac_orders import save_attachment
+    q = f'from:prodac.es filename:xlsx after:{since:%Y/%m/%d}'
+    typ, data = M.search(None, "X-GM-RAW", f'"{q}"')
+    for mid in data[0].split() if typ == "OK" else []:
+        typ, msg_data = M.fetch(mid, "(RFC822)")
+        if typ != "OK":
+            continue
+        for part in email.message_from_bytes(msg_data[0][1]).walk():
+            fn = _dec(part.get_filename())
+            if fn and fn.lower().endswith(".xlsx") and save_attachment(fn, part.get_payload(decode=True)):
+                print(f"  [Gmail] PRODAC spreadsheet {fn}", flush=True)
     M.logout()
     return saved
 

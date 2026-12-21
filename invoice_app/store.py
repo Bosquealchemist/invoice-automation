@@ -32,6 +32,11 @@ def db():
     cols = [r[1] for r in con.execute("PRAGMA table_info(invoices)")]
     if "po_synced" not in cols:
         con.execute("ALTER TABLE invoices ADD COLUMN po_synced TEXT")
+    # sale amounts from the TEMU orders report (tax excl.), for sales not yet invoiced by TEMU
+    tcols = [r[1] for r in con.execute("PRAGMA table_info(temu_orders)")]
+    for col in ("item_status TEXT", "items_net REAL", "ship_net REAL", "tax REAL", "refund REAL", "base_net REAL"):
+        if col.split()[0] not in tcols:
+            con.execute(f"ALTER TABLE temu_orders ADD COLUMN {col}")
     from . import temu_fees, temu_sales
     temu_sales.ensure_schema(con)
     temu_fees.ensure_schema(con)
@@ -194,6 +199,79 @@ def write_sheet_queue(con, full=False):
         if int(old.stem.split("_")[-1]) >= len(batches):
             old.unlink()
     return ni
+
+
+ORDERS_SNAPSHOT = SHEET_QUEUE.parent / "sheet_pedidos.json"
+
+
+def write_orders_snapshot(con):
+    """Every TEMU order (PO) with its sale amounts from the orders report, for the
+    'Pedidos TEMU' tab. Unlike the other tabs it is rewritten in full every run
+    (clear A2:J, then write), because orders change: cancelled, refunded, invoiced.
+    Columns A-J: store, PO, order date, status, base, VAT, total, estimated TEMU commission
+    not yet billed, its estimated charge date, estimated supplier cost (unshipped orders
+    without supplier invoice, dated on the order date). Column K is a formula (TEMU sales invoice).
+    The P&L counts a PO's sale from its TEMU buyer invoice when there is one, and
+    from this tab (by order date) while there is none.
+    Base = items after discounts + shipping, tax excl., less refunds; cancelled items count 0."""
+    from datetime import date, timedelta
+    # TEMU commission per item = sale price after discounts - base price paid to the seller
+    # (matches TEMU's service-fee invoices). It is charged when the order ships, ~2-6 days after
+    # the order, and billed around the 3rd of the next month. Until then it is estimated here:
+    # only for POs without a fee invoice line, dated order date + 4 days but never inside a
+    # month TEMU has already billed. Shipping-label fees cannot be estimated (0).
+    billed = {r[0] for r in con.execute("SELECT DISTINCT po FROM fee_lines WHERE po IS NOT NULL")}
+    last = con.execute("SELECT MAX(fee_date) FROM fee_lines").fetchone()[0]
+    first_open = date.fromisoformat(last[:10]) + timedelta(days=1) if last else None
+    pos = {}
+    for r in con.execute("""SELECT * FROM temu_orders WHERE items_net IS NOT NULL AND order_date IS NOT NULL
+                            ORDER BY store, order_date, po"""):
+        p = pos.setdefault(r["po"], {"store": r["store"], "d": r["order_date"], "st": r["status"],
+                                     "net": 0.0, "vat": 0.0, "fee": 0.0})
+        p["d"] = min(p["d"], r["order_date"])
+        if str(r["item_status"] or r["status"] or "").lower().startswith("cancel"):
+            continue
+        items, ship, refund = r["items_net"] or 0, r["ship_net"] or 0, r["refund"] or 0
+        kept = max(0.0, 1 - refund / (items + ship)) if items + ship > 0 else 0.0
+        p["net"] += items + ship - refund
+        p["vat"] += (r["tax"] or 0) * kept
+        if r["base_net"] is not None and items > 0:
+            p["fee"] += max(0.0, items - r["base_net"]) * max(0.0, 1 - refund / items)
+    # Supplier cost of orders not yet shipped (so not yet invoiced by the dropshipper):
+    # sale x the store's real cost/sale ratio, from POs that have both a sale and a matched
+    # supplier invoice. Shipped orders without a matched invoice are left out: their invoice is
+    # usually already in the purchases, just not matched, and would be counted twice.
+    costed = {r[0] for r in con.execute("SELECT DISTINCT temu_po FROM lines WHERE temu_po IS NOT NULL")}
+    cost_po = {}
+    for r in con.execute("""SELECT l.temu_po po, SUM(i.net) c FROM lines l JOIN invoices i USING (supplier, invoice_no)
+                            WHERE l.line_no = 1 AND l.temu_po IS NOT NULL GROUP BY l.temu_po"""):
+        cost_po[r["po"]] = r["c"] or 0
+    sums = {}
+    for po, p in pos.items():
+        if po in cost_po and p["net"] > 0:
+            s = sums.setdefault(p["store"], [0.0, 0.0])
+            s[0] += cost_po[po]
+            s[1] += p["net"]
+    ratio = {st: c / v for st, (c, v) in sums.items() if v > 0}
+    all_c, all_v = sum(s[0] for s in sums.values()), sum(s[1] for s in sums.values())
+    rows = []
+    for po, p in pos.items():
+        net, vat = round(max(p["net"], 0), 2), round(p["vat"], 2)
+        fee, fee_date = None, None
+        if po not in billed and p["fee"] > 0:
+            fd = date.fromisoformat(p["d"]) + timedelta(days=4)
+            if first_open and fd < first_open:
+                fd = first_open
+            fee, fee_date = round(p["fee"], 2), fd.isoformat()
+        cost = None
+        if po not in costed and net > 0 and str(p["st"]).lower() == "unshipped":
+            r = ratio.get(p["store"], all_c / all_v if all_v else 0)
+            cost = round(net * r, 2)
+        rows.append([p["store"], po, p["d"], p["st"], net, vat, round(net + vat, 2), fee, fee_date, cost])
+    ORDERS_SNAPSHOT.write_text(json.dumps({"range": "'Pedidos TEMU'!A2", "clear": "'Pedidos TEMU'!A2:J",
+                                           "values": rows}, ensure_ascii=False, separators=(",", ":")),
+                               encoding="utf-8")
+    return len(rows)
 
 
 def mark_synced(con):

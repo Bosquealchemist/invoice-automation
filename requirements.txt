@@ -1,6 +1,8 @@
 playwright>=1.45
 pdfplumber>=0.11
 keyring>=25
+# PRODAC order spreadsheets (delivery postcodes)
+openpyxl
 # OCR for scanned invoices (PRODAC), using the OCR built into Windows
 winrt-runtime
 winrt-Windows.Media.Ocr

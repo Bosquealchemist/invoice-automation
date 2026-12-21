@@ -274,15 +274,23 @@ def prodac(text):
     m = re.search(r"^[oOcC]?\s*(\d{5,7})\s+(\d{1,2}/\d{1,2}/\d{4})", text, re.M)
     if m:
         h["invoice_date"] = iso_date(m[2])
+    # 'C' series (e.g. C41216) = credit note (abono) cancelling an earlier invoice: amounts negative
+    credit = bool(m and re.match(r"^[cC]\s*\d{5}\s", m[0]))     # invoices have 6-7 digits, credit notes 5
     net = vat = 0.0
     tail = text.split("Base Imponible", 1)[-1] if "Base Imponible" in text else ""
-    for b, rate, v in re.findall(r"^(\d+,\d{2})\s+(21|10|4)\s+(\d+,\d{2})\b", tail, re.M):
+    for b, rate, v in re.findall(r"^-?\s?(\d+,\d{2})\s+(21|10|4)\s+-?\s?(\d+,\d{2})\b", tail, re.M):
         b, v = num(b), num(v)
         if abs(b * int(rate) / 100 - v) <= 0.02:
             net += b
             vat += v
     if net:
-        h["net"], h["vat"], h["total"] = round(net, 2), round(vat, 2), round(net + vat, 2)
+        sign = -1 if credit else 1
+        h["net"], h["vat"], h["total"] = round(sign * net, 2), round(sign * vat, 2), round(sign * (net + vat), 2)
+    if credit:
+        h["credit_note"] = True
+        r = re.search(r"FACTURA\s+0?(\d{6})", text)       # the invoice it cancels, e.g. 'FACTURA 4822801'
+        if r:
+            h["cancels"] = "0" + r[1]
     # Delivery block sits between the "Albarán" line and the product header-less rows.
     block = text.split("Albar", 1)[-1].split("Base Imponible", 1)[0]
     # Postcode = first 5-character token starting a line, after fixing OCR look-alikes.
@@ -294,6 +302,27 @@ def prodac(text):
         if cp.isdigit() and cp != OWN_POSTCODE and cp not in PRODAC_OWN and "01" <= cp[:2] <= "52":
             h["cp"] = cp
             break
+    # Clues for the TEMU matcher when the postcode is missing or misread:
+    # refs = code-like tokens of the product rows (PRODAC article codes, e.g. P500, 24100),
+    # cps  = every plausible postcode anywhere on the page.
+    inv_no = m[1] if m else ""
+    skip = {OWN_POSTCODE, inv_no} | PRODAC_OWN
+    refs = set()
+    for tok in re.findall(r"[A-Z0-9][A-Z0-9\-]{2,11}", text.upper()):   # OCR may put codes outside the block
+        fixed = tok.translate(OCR_DIGITS)
+        if tok in skip or fixed in skip:
+            continue
+        if any(ch.isdigit() for ch in tok):
+            refs.update({tok, fixed})
+        elif any(ch.isdigit() for ch in fixed) and sum(ch.isalpha() for ch in fixed) <= 1:
+            refs.add(fixed)                   # PSOO -> P500
+    cps = set()
+    for tok in re.findall(r"\b[0-9A-Za-z]{5}\b", text):
+        cp = tok.translate(OCR_DIGITS)
+        if (cp.isdigit() and sum(ch.isdigit() for ch in tok) >= 2 and "01" <= cp[:2] <= "52"   # 13SOO = 13500
+                and cp not in skip):
+            cps.add(cp)
+    h["refs"], h["cps"] = sorted(refs)[:200], sorted(cps)
     out = []
     for raw in block.splitlines():
         mm = PD_LINE.match(raw.strip())

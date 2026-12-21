@@ -23,7 +23,7 @@ REPORT_URL = "https://seller-eu.temu.com/order-reports.html"
 
 def _norm(s):
     s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9 ]", " ", s).strip()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", s)).strip()
 
 
 def _col(header, *names):
@@ -73,7 +73,25 @@ def load_report(con, text, store_name=""):
         "postcode": ("post code", "postal code", "postcode", "zip"),
         "city": ("city",),
         "store": ("store name", "shop name"),
+        "item_status": ("order item status",),
+        # amounts, tax excl.: items after discounts + shipping = base of TEMU's buyer invoice
+        "items_net": ("retail price total after discounts",),
+        "ship_net": ("shipping total",),
+        "ptax": ("product tax",),
+        "stax": ("shipping tax",),
+        "refund": ("product refund",),
+        # what TEMU pays the seller; items_net - base_net = TEMU's commission (checked on the Nov invoices)
+        "base_net": ("base price total after discount", "base price total"),
     }.items()}
+
+    def money(v):
+        v = re.sub(r"[^\d,.\-]", "", v or "")
+        if "," in v and "." in v:
+            v = v.replace(".", "").replace(",", ".") if v.rfind(",") > v.rfind(".") else v.replace(",", "")
+        try:
+            return float(v.replace(",", "."))
+        except ValueError:
+            return None
     n = 0
     for r in rows[1:]:
         g = lambda k: (r[c[k]].strip() if c[k] is not None and c[k] < len(r) else "")
@@ -83,12 +101,20 @@ def load_report(con, text, store_name=""):
         sku = g("sku")
         pref, _, rest = sku.partition("-")
         supplier = TEMU_SKU_PREFIX.get(pref.upper())
+        has_amounts = c["items_net"] is not None
+        tax = (money(g("ptax")) or 0) + (money(g("stax")) or 0) if has_amounts else None
         con.execute("""INSERT OR REPLACE INTO temu_orders (po, item_id, store, order_date, contribution_sku,
-            supplier, supplier_sku, title, qty, status, buyer, postcode, city)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            supplier, supplier_sku, title, qty, status, buyer, postcode, city,
+            item_status, items_net, ship_net, tax, refund, base_net)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (po, g("item") or sku, g("store") or store_name,_parse_date(g("date")), sku, supplier,
                      rest if supplier else sku, g("title")[:300], float(g("qty") or 0) or None,
-                     g("status"), g("buyer"), re.sub(r"\D", "", g("postcode"))[:5], g("city")))
+                     g("status"), g("buyer"), re.sub(r"\D", "", g("postcode"))[:5], g("city"),
+                     g("item_status") or None,
+                     money(g("items_net")) if has_amounts else None,
+                     money(g("ship_net")) if has_amounts else None, tax,
+                     money(g("refund")) if has_amounts else None,
+                     money(g("base_net")) if c["base_net"] is not None else None))
         n += 1
     con.commit()
     return n
@@ -97,9 +123,11 @@ def load_report(con, text, store_name=""):
 def match(con):
     """Fill lines.temu_po for invoices whose order can be tied to a TEMU PO."""
     temu = [dict(r) for r in con.execute("SELECT * FROM temu_orders")]
-    by_cp = {}
+    by_cp, by_code = {}, {}
     for t in temu:
         by_cp.setdefault(t["postcode"], []).append(t)
+        if t["supplier"] and t["supplier_sku"]:
+            by_code.setdefault((t["supplier"], t["supplier_sku"].upper()), []).append(t)
     # Score every plausible (invoice, TEMU order item) pair, then assign greedily,
     # best score first, so each TEMU item backs at most one supplier invoice.
     # temu_orders keeps every report ever imported, so a full recompute is safe.
@@ -109,10 +137,38 @@ def match(con):
         extra = json.loads(inv["extra"] or "{}")
         cp = re.sub(r"\D", "", str(extra.get("cp") or ""))[:5]
         odate = extra.get("pedido_fecha") or inv["invoice_date"]
-        if not cp or not odate or (inv["total"] or 0) < 0:   # credit notes never back an order
+        if not odate or (inv["total"] or 0) < 0:   # credit notes never back an order
+            continue
+        # OCR'd invoices (PRODAC) also carry every postcode on the page (cps) and the
+        # code-like tokens of their product rows (refs), for when cp is missing or misread.
+        cps = {c for c in extra.get("cps") or [] if c}
+        refs = {r.upper() for r in extra.get("refs") or []}
+        cands = {}                            # (po, item) -> (temu row, bonus)
+        def add(t, bonus):
+            k = (t["po"], t["item_id"])
+            if bonus > cands.get(k, (None, -1))[1]:
+                cands[k] = (t, bonus)
+        for t in by_cp.get(cp, []) if cp else []:
+            add(t, 0)
+        if cps or refs:
+            for c in cps:
+                for t in by_cp.get(c, []):
+                    if t["supplier"] == inv["supplier"]:
+                        add(t, 1.0)
+            for r in refs:
+                for t in by_code.get((inv["supplier"], r), []):
+                    add(t, 2.0)
+            # one misread digit in an OCR'd postcode (e.g. 20433 for 20493): weakest clue
+            for c in cps:
+                for pc, ts in by_cp.items():
+                    if pc and len(pc) == 5 and pc != c and sum(a != b for a, b in zip(pc, c)) == 1:
+                        for t in ts:
+                            if t["supplier"] == inv["supplier"]:
+                                add(t, 0.3)
+        if not cands:
             continue
         od = date.fromisoformat(odate)
-        for t in by_cp.get(cp, []):
+        for t, bonus in cands.values():
             if t["supplier"] and t["supplier"] != inv["supplier"]:
                 continue
             if not t["order_date"] or (t["status"] or "").lower().startswith("cancel"):
@@ -122,6 +178,7 @@ def match(con):
                 continue
             s = SequenceMatcher(None, _norm(extra.get("cliente")), _norm(t["buyer"])).ratio() * 2
             s += 1 if t["supplier"] == inv["supplier"] else 0
+            s += bonus
             s -= abs(gap - 1) * 0.2          # supplier orders usually go out the day after
             pairs.append((s, (inv["supplier"], inv["invoice_no"]), (t["po"], t["item_id"]), t))
     pairs.sort(key=lambda p: -p[0])
